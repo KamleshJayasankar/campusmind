@@ -80,6 +80,50 @@ describe("auth", () => {
     expect(me.status).toBe(401);
   });
 
+  it("creates and reuses a student-only demo account", async () => {
+    const first = await request(app).post("/auth/demo");
+    expect(first.status).toBe(200);
+    expect(first.body.token).toEqual(expect.any(String));
+    expect(first.body.user).toMatchObject({
+      email: "demo@campusmind.app",
+      name: "Demo Student",
+      role: "student",
+    });
+
+    const second = await request(app).post("/auth/demo");
+    expect(second.status).toBe(200);
+    expect(second.body.user.id).toBe(first.body.user.id);
+
+    const upload = await request(app)
+      .post("/documents")
+      .set("Authorization", `Bearer ${first.body.token}`)
+      .attach("file", Buffer.from("%PDF-1.4"), { filename: "a.pdf", contentType: "application/pdf" });
+    expect(upload.status).toBe(403);
+  });
+
+  it("refuses to mint a demo token if the demo email was promoted", async () => {
+    await request(app).post("/auth/demo");
+    await pool.query("UPDATE users SET role = 'admin' WHERE email = 'demo@campusmind.app'");
+    const res = await request(app).post("/auth/demo");
+    expect(res.status).toBe(403);
+  });
+
+  it("returns 404 when demo account is disabled", async () => {
+    process.env.ENABLE_DEMO_ACCOUNT = "false";
+    try {
+      const res = await request(app).post("/auth/demo");
+      expect(res.status).toBe(404);
+    } finally {
+      delete process.env.ENABLE_DEMO_ACCOUNT;
+    }
+  });
+
+  it("returns 503 when no departments exist for the demo account", async () => {
+    await pool.query("TRUNCATE users, departments CASCADE");
+    const res = await request(app).post("/auth/demo");
+    expect(res.status).toBe(503);
+  });
+
   it("rate limits repeated login attempts", async () => {
     await ensureTimeLeftInMinute();
     const statuses: number[] = [];

@@ -40,16 +40,19 @@ type Source = {
 type CachedAnswer = { answer: string; sources: Source[] };
 
 export async function retrieve(question: string, departmentId: string | null): Promise<RetrievedChunk[]> {
-  const queryEmbedding = await getEmbeddingProvider().embedQuery(question);
+  const provider = getEmbeddingProvider();
+  const queryEmbedding = await provider.embedQuery(question);
   const result = await pool.query(
     `SELECT d.id AS document_id, d.title, c.page_number, c.content,
             1 - (c.embedding <=> $1::vector) AS score
      FROM chunks c
      JOIN documents d ON d.id = c.document_id
-     WHERE d.status = 'ready' AND (d.department_id = $2 OR d.visibility = 'college')
+     WHERE d.status = 'ready'
+       AND c.embedding_model = $4
+       AND (d.department_id = $2 OR d.visibility = 'college')
      ORDER BY c.embedding <=> $1::vector
      LIMIT $3`,
-    [JSON.stringify(queryEmbedding), departmentId, TOP_K]
+    [JSON.stringify(queryEmbedding), departmentId, TOP_K, provider.model]
   );
   return result.rows.map((r) => ({
     documentId: r.document_id,
@@ -80,12 +83,22 @@ export async function answerFromChunks(question: string, chunks: RetrievedChunk[
     snippet: c.content.slice(0, 200),
   }));
 
-  if (answer.toLowerCase().includes("couldn't find this in the uploaded documents")) {
+  const normalizedRefusal = answer
+    .toLowerCase()
+    .replace(/\u2019/g, "'")
+    .trim()
+    .replace(/^["']+|["'.\s]+$/g, "");
+  const isPureRefusal =
+    normalizedRefusal === "i couldn't find this in the uploaded documents" ||
+    normalizedRefusal === "couldn't find this in the uploaded documents";
+
+  const cited = new Set(
+    [...answer.matchAll(/\[([\d,\s]+)\]/g)].flatMap((m) => m[1].split(",").map((n) => Number(n.trim())))
+  );
+
+  if (isPureRefusal && cited.size === 0) {
     sources = [];
   } else {
-    const cited = new Set(
-      [...answer.matchAll(/\[([\d,\s]+)\]/g)].flatMap((m) => m[1].split(",").map((n) => Number(n.trim())))
-    );
     sources = sources.filter((s) => cited.has(s.index));
   }
   return { answer, sources };
@@ -98,12 +111,17 @@ async function generateWithSources(question: string, departmentId: string | null
 }
 
 // The cache key includes a "docs version" that changes whenever a document is
-// (re)processed, so cached answers never outlive the documents they came from.
+// (re)processed, plus model/threshold settings so config changes never serve stale answers.
 async function getCacheKey(question: string, departmentId: string | null) {
   const version = await getDocsVersion();
   if (version === null) return null;
   const normalized = question.toLowerCase().replace(/\s+/g, " ").trim();
-  const hash = crypto.createHash("sha1").update(normalized).digest("hex");
+  const embedModel = process.env.EMBEDDING_MODEL ?? "gemini-embedding-001";
+  const genModel = process.env.GENERATION_MODEL ?? "gemini-3.1-flash-lite";
+  const hash = crypto
+    .createHash("sha1")
+    .update(`${embedModel}|${genModel}|${MIN_SCORE}|${normalized}`)
+    .digest("hex");
   return `ans:${departmentId ?? "none"}:${version}:${hash}`;
 }
 

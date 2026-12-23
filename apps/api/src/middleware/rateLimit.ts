@@ -19,7 +19,9 @@ export function rateLimit({ name, limit, windowSeconds }: Options) {
     try {
       const count = Number(await redis.eval(RATE_LIMIT_SCRIPT, 1, key, windowSeconds));
       if (count > limit) {
-        res.setHeader("Retry-After", String(windowSeconds));
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const remaining = Math.max(1, windowSeconds - (nowSeconds % windowSeconds));
+        res.setHeader("Retry-After", String(remaining));
         return res.status(429).json({ error: "Too many requests. Please slow down and try again shortly." });
       }
     } catch (err) {

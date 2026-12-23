@@ -6,6 +6,8 @@ export type Role = "student" | "faculty" | "admin";
 
 export type AuthUser = {
   id: string;
+  name: string;
+  email: string;
   role: Role;
   departmentId: string | null;
 };
@@ -37,7 +39,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   const result = await pool.query(
-    "SELECT id, role, department_id FROM users WHERE id = $1",
+    "SELECT id, name, email, role, department_id FROM users WHERE id = $1",
     [userId]
   );
   if (result.rowCount === 0) {
@@ -46,6 +48,8 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   const user = result.rows[0];
   req.user = {
     id: user.id as string,
+    name: user.name as string,
+    email: user.email as string,
     role: user.role as Role,
     departmentId: (user.department_id as string | null) ?? null,
   };

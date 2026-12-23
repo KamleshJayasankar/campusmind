@@ -1,6 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { api, ApiError, setToken } from "@/lib/api";
 import { useLoggedIn } from "@/lib/useLoggedIn";
 
 const STEPS = [
@@ -39,6 +42,28 @@ const FEATURES = [
 
 export default function Home() {
   const loggedIn = useLoggedIn();
+  const router = useRouter();
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState("");
+
+  async function tryDemo() {
+    if (demoLoading) return;
+    setDemoError("");
+    setDemoLoading(true);
+    try {
+      const res = await api<{ token: string }>("/auth/demo", { method: "POST" });
+      setToken(res.token);
+      router.push("/chat");
+    } catch (err) {
+      setDemoError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not reach the server. It may be waking up, so try again in a minute."
+      );
+    } finally {
+      setDemoLoading(false);
+    }
+  }
 
   return (
     <div className="min-h-screen bg-white text-slate-900">
@@ -78,19 +103,31 @@ export default function Home() {
               </Link>
             ) : (
               <>
-                <Link href="/signup" className="rounded-md bg-indigo-600 px-6 py-3 font-medium text-white hover:bg-indigo-700">
-                  Sign up free
-                </Link>
+                <button
+                  type="button"
+                  onClick={tryDemo}
+                  disabled={demoLoading}
+                  className="rounded-md bg-indigo-600 px-6 py-3 font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {demoLoading ? "Opening demo..." : "Try Demo Account"}
+                </button>
                 <Link
-                  href="/login"
+                  href="/signup"
                   className="rounded-md border border-slate-300 bg-white px-6 py-3 font-medium text-slate-700 hover:bg-slate-50"
                 >
-                  I already have an account
+                  Sign up free
                 </Link>
               </>
             )}
           </div>
-          <p className="mt-3 text-sm text-slate-500">Free to use. Sign up takes under a minute.</p>
+          {demoError && (
+            <p className="mx-auto mt-3 max-w-md rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
+              {demoError}
+            </p>
+          )}
+          <p className="mt-3 text-sm text-slate-500">
+            Instant student access with no sign-up required, or create a free account in under a minute.
+          </p>
 
           <div className="mx-auto mt-12 max-w-xl rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm">
             <p className="mb-3 text-xs font-medium uppercase tracking-wide text-slate-400">Example from the demo</p>
@@ -145,14 +182,38 @@ export default function Home() {
           Create a free account and ask the demo document a question. New accounts are students and can ask questions;
           uploading documents is for faculty and admins.
         </p>
-        <div className="mt-6 flex justify-center">
-          <Link
-            href={loggedIn ? "/chat" : "/signup"}
-            className="rounded-md bg-indigo-600 px-6 py-3 font-medium text-white hover:bg-indigo-700"
-          >
-            {loggedIn ? "Open CampusMind" : "Sign up free"}
-          </Link>
+        <div className="mt-6 flex flex-wrap justify-center gap-3">
+          {loggedIn ? (
+            <Link
+              href="/chat"
+              className="rounded-md bg-indigo-600 px-6 py-3 font-medium text-white hover:bg-indigo-700"
+            >
+              Open CampusMind
+            </Link>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={tryDemo}
+                disabled={demoLoading}
+                className="rounded-md bg-indigo-600 px-6 py-3 font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {demoLoading ? "Opening demo..." : "Try Demo Account"}
+              </button>
+              <Link
+                href="/signup"
+                className="rounded-md border border-slate-300 bg-white px-6 py-3 font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Sign up free
+              </Link>
+            </>
+          )}
         </div>
+        {demoError && (
+          <p className="mx-auto mt-3 max-w-md rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
+            {demoError}
+          </p>
+        )}
       </section>
 
       <footer className="border-t border-slate-200 py-6 text-center text-sm text-slate-500">

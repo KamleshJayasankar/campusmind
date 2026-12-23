@@ -31,11 +31,27 @@ export async function processDocument(documentId: string) {
     }
 
     let chunks = chunkPages(pages);
-    if (chunks.length === 0) {
-      // No text layer: probably a scanned document, so read the page images instead.
-      console.log(`No text layer in document ${documentId}, trying OCR`);
-      pages = await ocrPdf(buffer);
-      chunks = chunkPages(pages);
+    const totalExtractedChars = pages.reduce(
+      (sum, p) => sum + p.text.replace(/\s+/g, " ").trim().length,
+      0
+    );
+    // Multi-page scanned PDFs often contain a short watermark/header line (e.g. "Scanned with CamScanner")
+    // that would produce 1 tiny chunk and wrongly skip OCR. Treat very sparse multi-page PDFs as scanned too.
+    const looksScanned =
+      chunks.length === 0 || (pages.length >= 2 && totalExtractedChars / pages.length < 40);
+    if (looksScanned) {
+      console.log(`Little or no text layer in document ${documentId}, trying OCR`);
+      try {
+        const ocrPages = await ocrPdf(buffer);
+        const ocrChunks = chunkPages(ocrPages);
+        if (ocrChunks.length > chunks.length) {
+          pages = ocrPages;
+          chunks = ocrChunks;
+        }
+      } catch (err) {
+        if (chunks.length === 0) throw err;
+        console.warn(`OCR fallback failed for sparse document ${documentId}, keeping extracted text:`, err);
+      }
     }
     if (chunks.length === 0) throw new Error("No readable text found, even with OCR");
 

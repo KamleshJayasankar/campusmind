@@ -53,6 +53,8 @@ export class ApiError extends Error {
   }
 }
 
+export const UNAUTHORIZED_EVENT = "campusmind:unauthorized";
+
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   const token = getToken();
@@ -65,6 +67,17 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   const data = await res.json().catch(() => ({}));
 
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      token &&
+      typeof window !== "undefined" &&
+      !path.startsWith("/auth/login") &&
+      !path.startsWith("/auth/register") &&
+      !path.startsWith("/auth/demo")
+    ) {
+      clearToken();
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    }
     const message =
       typeof data.error === "string"
         ? data.error

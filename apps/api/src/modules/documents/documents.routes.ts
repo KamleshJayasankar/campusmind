@@ -36,21 +36,34 @@ async function isPdfFile(filePath: string): Promise<boolean> {
   }
 }
 
+const STALE_PROCESSING_MINUTES = 15;
 const idSchema = z.string().uuid();
 const renameSchema = z.object({ title: z.string().trim().min(1).max(200) });
-const uploadSchema = z.object({ title: z.string().trim().max(200).optional() });
+const uploadSchema = z.object({
+  title: z.string().trim().max(200).optional(),
+  visibility: z.enum(["department", "college"]).optional(),
+});
 
 // Admins can manage every document; faculty only the ones they uploaded.
 // Anything else is reported as "not found" so other people's documents are not revealed.
 async function findManageableDocument(id: string, user: AuthUser) {
   const result = await pool.query(
-    "SELECT id, status, storage_path, uploaded_by FROM documents WHERE id = $1",
-    [id]
+    `SELECT id, status, storage_path, uploaded_by,
+            (created_at < now() - ($2 * interval '1 minute')) AS is_stale
+     FROM documents
+     WHERE id = $1`,
+    [id, STALE_PROCESSING_MINUTES]
   );
   const doc = result.rows[0];
   if (!doc) return null;
   if (user.role !== "admin" && doc.uploaded_by !== user.id) return null;
-  return doc as { id: string; status: string; storage_path: string; uploaded_by: string | null };
+  return doc as {
+    id: string;
+    status: string;
+    storage_path: string;
+    uploaded_by: string | null;
+    is_stale: boolean;
+  };
 }
 
 documentsRouter.post(
@@ -83,14 +96,17 @@ documentsRouter.post(
       return res.status(400).json({ error: "Your account has no department" });
     }
 
-    const parsedTitle = uploadSchema.safeParse({ title: req.body?.title });
-    if (!parsedTitle.success) {
+    const parsedBody = uploadSchema.safeParse({
+      title: req.body?.title,
+      visibility: req.body?.visibility === undefined || req.body?.visibility === "" ? undefined : req.body.visibility,
+    });
+    if (!parsedBody.success) {
       await fs.promises.rm(req.file.path, { force: true }).catch(() => {});
-      return res.status(400).json({ error: parsedTitle.error.flatten().fieldErrors });
+      return res.status(400).json({ error: parsedBody.error.flatten().fieldErrors });
     }
     const title =
-      parsedTitle.data.title || req.file.originalname.replace(/\.pdf$/i, "").slice(0, 200);
-    const visibility = req.body?.visibility === "college" ? "college" : "department";
+      parsedBody.data.title || req.file.originalname.replace(/\.pdf$/i, "").slice(0, 200);
+    const visibility = parsedBody.data.visibility ?? "department";
 
     let document;
     try {
@@ -182,15 +198,19 @@ documentsRouter.delete(
   }
   const doc = await findManageableDocument(id.data, req.user!);
   if (!doc) return res.status(404).json({ error: "Document not found" });
-  if (doc.status === "uploaded" || doc.status === "processing") {
+  if ((doc.status === "uploaded" || doc.status === "processing") && !doc.is_stale) {
     return res.status(409).json({ error: "This document is still being processed. Try again in a minute." });
   }
 
   // Its chunks are removed automatically (ON DELETE CASCADE).
-  // Re-check status atomically so a worker starting ingestion cannot race with DELETE.
+  // Re-check status atomically so a worker starting ingestion cannot race with DELETE,
+  // while still letting users remove documents stuck in processing after a worker crash.
   const deleted = await pool.query(
-    "DELETE FROM documents WHERE id = $1 AND status NOT IN ('uploaded', 'processing') RETURNING storage_path",
-    [doc.id]
+    `DELETE FROM documents
+     WHERE id = $1
+       AND (status NOT IN ('uploaded', 'processing') OR created_at < now() - ($2 * interval '1 minute'))
+     RETURNING storage_path`,
+    [doc.id, STALE_PROCESSING_MINUTES]
   );
   if (deleted.rowCount === 0) {
     const current = await pool.query("SELECT status FROM documents WHERE id = $1", [doc.id]);

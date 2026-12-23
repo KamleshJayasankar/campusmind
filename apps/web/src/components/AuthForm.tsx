@@ -12,8 +12,12 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [password, setPassword] = useState("");
   const [departments, setDepartments] = useState<Department[]>([]);
   const [departmentSlug, setDepartmentSlug] = useState("");
+  const [departmentsLoading, setDepartmentsLoading] = useState(mode === "register");
+  const [departmentsAttempt, setDepartmentsAttempt] = useState(0);
+  const [departmentsError, setDepartmentsError] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [demoLoading, setDemoLoading] = useState(false);
 
   useEffect(() => {
     if (mode !== "register") return;
@@ -22,20 +26,40 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
       .then((res) => {
         if (cancelled) return;
         setDepartments(res.departments);
-        setDepartmentSlug(res.departments[0]?.slug ?? "");
+        setDepartmentSlug((prev) =>
+          res.departments.some((d) => d.slug === prev) ? prev : (res.departments[0]?.slug ?? "")
+        );
+        if (res.departments.length === 0) {
+          setDepartmentsError("No departments are available yet. Please try again shortly.");
+        }
       })
       .catch(() => {
         if (!cancelled) {
-          setError("Could not load departments. The server may be waking up, so refresh and try again in a minute.");
+          setDepartmentsError(
+            "Could not load departments. The server may be waking up, so try again in a minute."
+          );
         }
+      })
+      .finally(() => {
+        if (!cancelled) setDepartmentsLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [mode, departmentsAttempt]);
+
+  function retryDepartments() {
+    setDepartmentsError("");
+    setDepartmentsLoading(true);
+    setDepartmentsAttempt((n) => n + 1);
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!isLogin && !departmentSlug) {
+      setError("Please wait for departments to load before creating your account.");
+      return;
+    }
     setError("");
     setLoading(true);
     try {
@@ -51,6 +75,25 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
       setError(err instanceof ApiError ? err.message : "Could not reach the server. It may be waking up, so try again in a minute.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function tryDemo() {
+    if (loading || demoLoading) return;
+    setError("");
+    setDemoLoading(true);
+    try {
+      const res = await api<{ token: string }>("/auth/demo", { method: "POST" });
+      setToken(res.token);
+      router.push("/chat");
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not reach the server. It may be waking up, so try again in a minute."
+      );
+    } finally {
+      setDemoLoading(false);
     }
   }
 
@@ -86,24 +129,67 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
             required
           />
           {!isLogin && (
-            <select className={field} value={departmentSlug} onChange={(e) => setDepartmentSlug(e.target.value)} required>
-              {departments.map((d) => (
-                <option key={d.id} value={d.slug}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
+            <div className="space-y-1.5">
+              <select
+                className={field}
+                aria-label="Department"
+                value={departmentSlug}
+                onChange={(e) => setDepartmentSlug(e.target.value)}
+                disabled={departmentsLoading || departments.length === 0}
+                required
+              >
+                {departments.length === 0 ? (
+                  <option value="">
+                    {departmentsLoading ? "Loading departments..." : "No departments available"}
+                  </option>
+                ) : (
+                  departments.map((d) => (
+                    <option key={d.id} value={d.slug}>
+                      {d.name}
+                    </option>
+                  ))
+                )}
+              </select>
+              {departmentsError && (
+                <div className="flex items-center justify-between gap-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">
+                  <span>{departmentsError}</span>
+                  <button
+                    type="button"
+                    onClick={retryDepartments}
+                    className="shrink-0 font-semibold underline hover:text-red-900"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {error && <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || demoLoading || (!isLogin && (departmentsLoading || !departmentSlug))}
             className="w-full rounded-md bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
           >
             {loading ? "Please wait..." : isLogin ? "Log in" : "Create account"}
           </button>
+
+          {isLogin && (
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={tryDemo}
+                disabled={loading || demoLoading}
+                className="w-full rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+              >
+                {demoLoading ? "Opening demo..." : "Try Demo Account"}
+              </button>
+              <p className="text-center text-xs text-slate-500">
+                Instant student access — no sign-up required.
+              </p>
+            </div>
+          )}
 
           <p className="text-center text-sm text-slate-600">
             {isLogin ? (

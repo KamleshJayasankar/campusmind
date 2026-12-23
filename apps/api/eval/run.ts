@@ -60,7 +60,11 @@ async function main() {
       const refused = answer.toLowerCase().includes("couldn't find this in the uploaded documents");
       const retrievalHit =
         q.answerable && q.expectDocument
-          ? chunks.some((c) => c.title.toLowerCase().includes(q.expectDocument!.toLowerCase()))
+          ? chunks.some(
+              (c) =>
+                c.score >= minScore &&
+                c.title.toLowerCase().includes(q.expectDocument!.toLowerCase())
+            )
           : null;
       const pass = q.answerable
         ? !refused && (q.mustInclude ?? []).every((k) => answer.toLowerCase().includes(k.toLowerCase()))

@@ -6,6 +6,7 @@ import { useUser } from "@/lib/useUser";
 import Nav from "@/components/Nav";
 
 const MAX_BYTES = 20 * 1024 * 1024;
+const STALE_PROCESSING_MS = 15 * 60 * 1000;
 
 const STATUS_STYLE: Record<DocumentItem["status"], string> = {
   uploaded: "bg-slate-100 text-slate-700",
@@ -20,6 +21,10 @@ const formatSize = (bytes: number) =>
 export default function DocumentsPage() {
   const { user, error: authError, retry: retryAuth } = useUser();
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [docsLoading, setDocsLoading] = useState(true);
+  const [docsError, setDocsError] = useState("");
+  const [docsAttempt, setDocsAttempt] = useState(0);
+  const [nowMs, setNowMs] = useState<number | null>(null);
   const [title, setTitle] = useState("");
   const [visibility, setVisibility] = useState("department");
   const [file, setFile] = useState<File | null>(null);
@@ -37,6 +42,8 @@ export default function DocumentsPage() {
   const load = useCallback(async () => {
     const res = await api<{ documents: DocumentItem[] }>("/documents");
     setDocuments(res.documents);
+    setNowMs(Date.now());
+    setDocsError("");
   }, []);
 
   useEffect(() => {
@@ -44,13 +51,31 @@ export default function DocumentsPage() {
     let cancelled = false;
     api<{ documents: DocumentItem[] }>("/documents")
       .then((res) => {
-        if (!cancelled) setDocuments(res.documents);
+        if (!cancelled) {
+          setDocuments(res.documents);
+          setNowMs(Date.now());
+          setDocsError("");
+        }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 401) return;
+        setDocsError("Could not load documents. The server may be waking up, so try again in a minute.");
+      })
+      .finally(() => {
+        if (!cancelled) setDocsLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, docsAttempt]);
+
+  const isLocked = (d: DocumentItem) => {
+    if (d.status !== "uploaded" && d.status !== "processing") return false;
+    if (nowMs === null) return true;
+    const createdAtMs = Date.parse(d.created_at);
+    return Number.isNaN(createdAtMs) || nowMs - createdAtMs < STALE_PROCESSING_MS;
+  };
 
   const pending = documents.some((d) => d.status === "uploaded" || d.status === "processing");
   useEffect(() => {
@@ -114,6 +139,7 @@ export default function DocumentsPage() {
       if (fileInput.current) fileInput.current.value = "";
       await load();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
       setError(err instanceof ApiError ? err.message : "Upload failed");
     } finally {
       setUploading(false);
@@ -127,6 +153,7 @@ export default function DocumentsPage() {
   }
 
   async function saveRename(doc: DocumentItem) {
+    if (busyId === doc.id) return;
     const next = editTitle.trim();
     if (!next) {
       setListError("The title cannot be empty.");
@@ -146,6 +173,7 @@ export default function DocumentsPage() {
       setDocuments((list) => list.map((d) => (d.id === doc.id ? { ...d, title: res.document.title } : d)));
       setEditingId(null);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
       setListError(err instanceof ApiError ? err.message : "Could not rename the document");
     } finally {
       setBusyId(null);
@@ -153,6 +181,7 @@ export default function DocumentsPage() {
   }
 
   async function remove(doc: DocumentItem) {
+    if (busyId === doc.id) return;
     if (!window.confirm(`Delete “${doc.title}”? It will no longer be searchable, and this cannot be undone.`)) return;
     setListError("");
     setBusyId(doc.id);
@@ -160,6 +189,7 @@ export default function DocumentsPage() {
       await api(`/documents/${doc.id}`, { method: "DELETE" });
       setDocuments((list) => list.filter((d) => d.id !== doc.id));
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
       setListError(err instanceof ApiError ? err.message : "Could not delete the document");
     } finally {
       setBusyId(null);
@@ -252,7 +282,7 @@ export default function DocumentsPage() {
                   {file ? file.name : "Click to choose a PDF, or drop it here"}
                 </span>
                 <span className="text-xs text-slate-500">
-                  {file ? `${formatSize(file.size)} · click to change` : "PDF only, up to 20 MB"}
+                  {file ? `${formatSize(file.size)} · click to change` : "PDF up to 20 MB (scanned PDFs up to 14 MB for OCR)"}
                 </span>
                 <input
                   ref={fileInput}
@@ -284,7 +314,24 @@ export default function DocumentsPage() {
         <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
           <h2 className="border-b border-slate-200 px-4 py-3 font-semibold">Documents</h2>
           {listError && <p className="mx-4 mt-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{listError}</p>}
-          {documents.length === 0 ? (
+          {docsLoading ? (
+            <p className="px-4 py-6 text-sm text-slate-500">Loading documents...</p>
+          ) : docsError ? (
+            <div className="flex flex-col items-start gap-2 px-4 py-6 text-sm text-red-700">
+              <p>{docsError}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setDocsError("");
+                  setDocsLoading(true);
+                  setDocsAttempt((n) => n + 1);
+                }}
+                className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+              >
+                Try again
+              </button>
+            </div>
+          ) : documents.length === 0 ? (
             <p className="px-4 py-6 text-sm text-slate-500">No documents yet.</p>
           ) : (
             <ul className="divide-y divide-slate-100">
@@ -337,12 +384,8 @@ export default function DocumentsPage() {
                         </button>
                         <button
                           onClick={() => remove(d)}
-                          disabled={busyId === d.id || d.status === "uploaded" || d.status === "processing"}
-                          title={
-                            d.status === "uploaded" || d.status === "processing"
-                              ? "Wait until processing finishes"
-                              : undefined
-                          }
+                          disabled={busyId === d.id || isLocked(d)}
+                          title={isLocked(d) ? "Wait until processing finishes" : undefined}
                           className="text-xs font-medium text-red-600 hover:text-red-800 disabled:opacity-40"
                         >
                           Delete

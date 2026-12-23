@@ -45,9 +45,16 @@ export async function generateAnswer(question: string, context: ContextChunk[]):
     });
     if (res.ok) {
       const json = (await res.json()) as {
-        candidates?: { content?: { parts?: { text?: string }[] } }[];
+        candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
       };
-      const text = (json.candidates?.[0]?.content?.parts ?? [])
+      const candidate = json.candidates?.[0];
+      if (candidate?.finishReason === "SAFETY" || candidate?.finishReason === "RECITATION") {
+        throw new Error(`The model declined to generate an answer (${candidate.finishReason})`);
+      }
+      if (candidate?.finishReason === "MAX_TOKENS") {
+        console.warn("Generation output was truncated due to MAX_TOKENS");
+      }
+      const text = (candidate?.content?.parts ?? [])
         .map((p) => p.text ?? "")
         .join("")
         .trim();

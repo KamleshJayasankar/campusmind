@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
@@ -79,13 +80,68 @@ authRouter.post("/login", rateLimit({ name: "login", limit: 10, windowSeconds: 6
   return res.json({ token: signToken(user), user: safeUser });
 });
 
-authRouter.get("/me", requireAuth, async (req, res) => {
-  const result = await pool.query(
-    "SELECT id, name, email, role, department_id FROM users WHERE id = $1",
-    [req.user!.id]
-  );
-  if (result.rowCount === 0) {
-    return res.status(404).json({ error: "User not found" });
+const DEMO_EMAIL = (process.env.DEMO_USER_EMAIL ?? "demo@campusmind.app").trim().toLowerCase();
+const DEMO_NAME = "Demo Student";
+
+authRouter.post("/demo", rateLimit({ name: "demo", limit: 20, windowSeconds: 60 }), async (_req, res) => {
+  if (process.env.ENABLE_DEMO_ACCOUNT === "false") {
+    return res.status(404).json({ error: "Demo account is disabled" });
   }
-  return res.json({ user: result.rows[0] });
+
+  let existing = await pool.query(
+    "SELECT id, name, email, role, department_id FROM users WHERE email = lower($1)",
+    [DEMO_EMAIL]
+  );
+
+  if (existing.rowCount === 0) {
+    const preferredSlug = process.env.DEMO_DEPARTMENT_SLUG?.trim();
+    const dept = preferredSlug
+      ? await pool.query("SELECT id FROM departments WHERE slug = $1", [preferredSlug])
+      : { rowCount: 0, rows: [] as { id: string }[] };
+    const fallbackDept =
+      dept.rowCount && dept.rowCount > 0
+        ? dept
+        : await pool.query("SELECT id FROM departments ORDER BY name LIMIT 1");
+
+    if (!fallbackDept.rowCount) {
+      return res.status(503).json({ error: "Demo account is not available yet." });
+    }
+
+    const randomPassword = crypto.randomBytes(32).toString("hex");
+    const passwordHash = await bcrypt.hash(randomPassword, 10);
+    await pool.query(
+      `INSERT INTO users (department_id, email, name, password_hash, role)
+       VALUES ($1, lower($2), $3, $4, 'student')
+       ON CONFLICT (email) DO NOTHING`,
+      [fallbackDept.rows[0].id, DEMO_EMAIL, DEMO_NAME, passwordHash]
+    );
+
+    existing = await pool.query(
+      "SELECT id, name, email, role, department_id FROM users WHERE email = lower($1)",
+      [DEMO_EMAIL]
+    );
+  }
+
+  const user = existing.rows[0];
+  if (!user) {
+    return res.status(503).json({ error: "Could not prepare demo account." });
+  }
+  if (user.role !== "student") {
+    return res.status(403).json({ error: "Demo account is unavailable." });
+  }
+
+  return res.json({ token: signToken(user), user });
+});
+
+authRouter.get("/me", requireAuth, (req, res) => {
+  const user = req.user!;
+  return res.json({
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      department_id: user.departmentId,
+    },
+  });
 });

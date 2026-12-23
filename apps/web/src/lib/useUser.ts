@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, ApiError, clearToken, getToken, User } from "./api";
+import { api, ApiError, clearToken, getToken, UNAUTHORIZED_EVENT, User } from "./api";
 
 export function useUser() {
   const router = useRouter();
@@ -14,6 +14,15 @@ export function useUser() {
     setError("");
     setAttempt((a) => a + 1);
   }, []);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      clearToken();
+      router.replace("/login");
+    };
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, [router]);
 
   useEffect(() => {
     if (!getToken()) {

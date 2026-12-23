@@ -33,10 +33,14 @@ function SourceList({ sources }: { sources: Source[] }) {
 export default function ChatPage() {
   const { user, error: authError, retry: retryAuth } = useUser();
   const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [chatsError, setChatsError] = useState("");
+  const [chatsAttempt, setChatsAttempt] = useState(0);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [error, setError] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const tempIdRef = useRef(0);
@@ -45,6 +49,7 @@ export default function ChatPage() {
   const loadChats = useCallback(async () => {
     const res = await api<{ chats: ChatSummary[] }>("/chat");
     setChats(res.chats);
+    setChatsError("");
   }, []);
 
   useEffect(() => {
@@ -52,13 +57,29 @@ export default function ChatPage() {
     let cancelled = false;
     api<{ chats: ChatSummary[] }>("/chat")
       .then((res) => {
-        if (!cancelled) setChats(res.chats);
+        if (!cancelled) {
+          setChats(res.chats);
+          setChatsError("");
+        }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 401) return;
+        setChatsError("Could not load chat history.");
+      });
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, chatsAttempt]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -66,30 +87,37 @@ export default function ChatPage() {
 
   async function openChat(id: string) {
     const version = ++viewVersionRef.current;
+    setMobileMenuOpen(false);
     setError("");
     setLoading(false);
+    setChatLoading(true);
     try {
       const res = await api<{ messages: Message[] }>(`/chat/${id}`);
       if (version !== viewVersionRef.current) return;
       setActiveId(id);
       setMessages(res.messages);
-    } catch {
+    } catch (err) {
       if (version !== viewVersionRef.current) return;
-      setError("Could not open that chat");
+      if (err instanceof ApiError && err.status === 401) return;
+      setError("Could not open that chat.");
+    } finally {
+      if (version === viewVersionRef.current) setChatLoading(false);
     }
   }
 
   function newChat() {
     viewVersionRef.current += 1;
+    setMobileMenuOpen(false);
     setActiveId(null);
     setMessages([]);
     setLoading(false);
+    setChatLoading(false);
     setError("");
   }
 
   async function ask(text: string) {
     const question = text.trim();
-    if (!question || loading) return;
+    if (!question || loading || chatLoading) return;
     if (question.length < 3) {
       setError("Please enter at least 3 characters.");
       return;
@@ -113,6 +141,7 @@ export default function ChatPage() {
       setMessages((m) => [...m, { id: res.messageId, role: "assistant", content: res.answer, sources: res.sources }]);
     } catch (err) {
       if (version !== viewVersionRef.current) return;
+      if (err instanceof ApiError && err.status === 401) return;
       setMessages((m) => m.filter((msg) => msg.id !== tempId));
       setInput((prev) => prev || question);
       setError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
@@ -146,67 +175,146 @@ export default function ChatPage() {
     );
   }
 
-  return (
-    <div className="flex h-screen flex-col bg-slate-50 text-slate-900">
-      <Nav user={user} />
-      <div className="flex min-h-0 flex-1">
-        <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
-          <div className="p-3">
-            <button onClick={newChat} className="w-full rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700">
-              + New chat
+  const chatList = (
+    <>
+      <div className="p-3">
+        <button
+          onClick={newChat}
+          className="w-full rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+        >
+          + New chat
+        </button>
+      </div>
+      <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
+        {chatsError && (
+          <div className="mx-1 mb-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">
+            <p>{chatsError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setChatsError("");
+                setChatsAttempt((n) => n + 1);
+              }}
+              className="mt-1 font-semibold underline hover:text-red-900"
+            >
+              Retry
             </button>
           </div>
-          <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
-            {chats.map((c) => (
+        )}
+        {chats.map((c) => (
+          <button
+            key={c.id}
+            onClick={() => openChat(c.id)}
+            className={`w-full truncate rounded-md px-3 py-2 text-left text-sm ${
+              c.id === activeId ? "bg-indigo-50 text-indigo-700" : "text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            {c.title ?? "Untitled chat"}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+
+  return (
+    <div className="flex h-dvh flex-col bg-slate-50 text-slate-900">
+      <Nav user={user} />
+      <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3 py-2 md:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+        >
+          Chats ({chats.length})
+        </button>
+        <button
+          type="button"
+          onClick={newChat}
+          className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+        >
+          + New chat
+        </button>
+      </div>
+
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-40 flex md:hidden" role="dialog" aria-modal="true" aria-label="Chat history">
+          <aside className="flex w-72 max-w-[80vw] flex-col bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2">
+              <span className="text-sm font-semibold text-slate-800">Chat history</span>
               <button
-                key={c.id}
-                onClick={() => openChat(c.id)}
-                className={`w-full truncate rounded-md px-3 py-2 text-left text-sm ${
-                  c.id === activeId ? "bg-indigo-50 text-indigo-700" : "text-slate-700 hover:bg-slate-100"
-                }`}
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="rounded-md px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
               >
-                {c.title ?? "Untitled chat"}
+                Close
               </button>
-            ))}
-          </div>
+            </div>
+            {chatList}
+          </aside>
+          <button
+            type="button"
+            aria-label="Close chat history"
+            className="flex-1 bg-slate-900/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+        </div>
+      )}
+
+      <div className="flex min-h-0 flex-1">
+        <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
+          {chatList}
         </aside>
 
         <main className="flex min-w-0 flex-1 flex-col">
           <div className="flex-1 overflow-y-auto p-4">
             <div className="mx-auto max-w-3xl space-y-4">
-              {messages.length === 0 && !loading && (
-                <div className="py-16 text-center">
-                  <h2 className="text-xl font-semibold">Ask about your college documents</h2>
-                  <p className="mt-1 text-sm text-slate-500">Answers come only from uploaded documents, with sources.</p>
-                  <div className="mt-6 flex flex-col items-center gap-2">
-                    {EXAMPLES.map((q) => (
-                      <button key={q} onClick={() => ask(q)} className="rounded-full border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100">
-                        {q}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {messages.map((m) =>
-                m.role === "user" ? (
-                  <div key={m.id} className="flex justify-end">
-                    <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-indigo-600 px-4 py-2 text-white">{m.content}</div>
-                  </div>
-                ) : (
-                  <div key={m.id} className="flex justify-start">
-                    <div className="max-w-[85%] rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 shadow-sm">
-                      <p className="whitespace-pre-wrap">{m.content}</p>
-                      <SourceList sources={m.sources} />
+              {chatLoading ? (
+                <div className="py-16 text-center text-sm text-slate-500">Loading chat...</div>
+              ) : (
+                <>
+                  {messages.length === 0 && !loading && (
+                    <div className="py-16 text-center">
+                      <h2 className="text-xl font-semibold">Ask about your college documents</h2>
+                      <p className="mt-1 text-sm text-slate-500">Answers come only from uploaded documents, with sources.</p>
+                      <div className="mt-6 flex flex-col items-center gap-2">
+                        {EXAMPLES.map((q) => (
+                          <button
+                            key={q}
+                            onClick={() => ask(q)}
+                            className="rounded-full border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100"
+                          >
+                            {q}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )
-              )}
+                  )}
 
-              {loading && (
-                <div className="flex justify-start">
-                  <div className="rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 text-slate-500">Searching documents...</div>
-                </div>
+                  {messages.map((m) =>
+                    m.role === "user" ? (
+                      <div key={m.id} className="flex justify-end">
+                        <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-indigo-600 px-4 py-2 text-white">
+                          {m.content}
+                        </div>
+                      </div>
+                    ) : (
+                      <div key={m.id} className="flex justify-start">
+                        <div className="max-w-[85%] rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                          <p className="whitespace-pre-wrap">{m.content}</p>
+                          <SourceList sources={m.sources} />
+                        </div>
+                      </div>
+                    )
+                  )}
+
+                  {loading && (
+                    <div className="flex justify-start">
+                      <div className="rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 text-slate-500">
+                        Searching documents...
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
               {error && <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
               <div ref={bottomRef} />
@@ -222,7 +330,11 @@ export default function ChatPage() {
                 maxLength={1000}
                 className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
               />
-              <button type="submit" disabled={loading || input.trim().length < 3} className="rounded-md bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-700 disabled:opacity-50">
+              <button
+                type="submit"
+                disabled={loading || chatLoading || input.trim().length < 3}
+                className="rounded-md bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
                 Send
               </button>
             </div>
