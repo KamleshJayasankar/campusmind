@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { pool } from "../src/db";
 import { redis } from "../src/cache";
-import { answerFromChunks, NOT_FOUND_ANSWER, retrieve } from "../src/modules/chat/chat.service";
+import { answerFromChunks, MIN_SCORE, retrieve } from "../src/modules/chat/chat.service";
 
 type Question = {
   question: string;
@@ -48,7 +48,7 @@ async function main() {
   let questions: Question[] = JSON.parse(fs.readFileSync(file, "utf8"));
   if (limit > 0) questions = questions.slice(0, limit);
 
-  const minScore = Number(process.env.MIN_SCORE ?? 0.4);
+  const minScore = MIN_SCORE;
   console.log(`Running ${questions.length} questions (MIN_SCORE=${minScore}, delay ${delayMs} ms)\n`);
 
   const results: Result[] = [];
@@ -57,7 +57,7 @@ async function main() {
     try {
       const chunks = await retrieve(q.question, departmentId);
       const { answer } = await answerFromChunks(q.question, chunks);
-      const refused = answer.includes("couldn't find this in the uploaded documents");
+      const refused = answer.toLowerCase().includes("couldn't find this in the uploaded documents");
       const retrievalHit =
         q.answerable && q.expectDocument
           ? chunks.some((c) => c.title.toLowerCase().includes(q.expectDocument!.toLowerCase()))

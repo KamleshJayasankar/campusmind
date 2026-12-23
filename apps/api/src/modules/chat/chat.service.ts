@@ -1,12 +1,16 @@
 import crypto from "crypto";
 import { pool } from "../../db";
-import { redis } from "../../cache";
+import { getDocsVersion, redis } from "../../cache";
 import { AuthUser } from "../../middleware/auth";
 import { getEmbeddingProvider } from "../../ai/embeddings";
 import { generateAnswer } from "../../ai/generation";
 
 const TOP_K = 5;
-const MIN_SCORE = Number(process.env.MIN_SCORE ?? 0.4);
+const rawMinScore = Number(process.env.MIN_SCORE);
+export const MIN_SCORE =
+  process.env.MIN_SCORE !== undefined && process.env.MIN_SCORE.trim() !== "" && Number.isFinite(rawMinScore)
+    ? rawMinScore
+    : 0.55;
 const CACHE_TTL_SECONDS = 6 * 60 * 60;
 export const NOT_FOUND_ANSWER = "I couldn't find this in the uploaded documents.";
 
@@ -57,7 +61,7 @@ export async function retrieve(question: string, departmentId: string | null): P
 }
 
 export async function answerFromChunks(question: string, chunks: RetrievedChunk[]): Promise<CachedAnswer> {
-  if (chunks.length === 0 || chunks[0].score < MIN_SCORE) {
+  if (chunks.length === 0 || !Number.isFinite(chunks[0].score) || chunks[0].score < MIN_SCORE) {
     return { answer: NOT_FOUND_ANSWER, sources: [] };
   }
 
@@ -76,13 +80,13 @@ export async function answerFromChunks(question: string, chunks: RetrievedChunk[
     snippet: c.content.slice(0, 200),
   }));
 
-  if (answer.includes("couldn't find this in the uploaded documents")) {
+  if (answer.toLowerCase().includes("couldn't find this in the uploaded documents")) {
     sources = [];
   } else {
     const cited = new Set(
       [...answer.matchAll(/\[([\d,\s]+)\]/g)].flatMap((m) => m[1].split(",").map((n) => Number(n.trim())))
     );
-    if (cited.size > 0) sources = sources.filter((s) => cited.has(s.index));
+    sources = sources.filter((s) => cited.has(s.index));
   }
   return { answer, sources };
 }
@@ -96,14 +100,11 @@ async function generateWithSources(question: string, departmentId: string | null
 // The cache key includes a "docs version" that changes whenever a document is
 // (re)processed, so cached answers never outlive the documents they came from.
 async function getCacheKey(question: string, departmentId: string | null) {
-  try {
-    const version = (await redis.get("docs:version")) ?? "0";
-    const normalized = question.toLowerCase().replace(/\s+/g, " ").trim();
-    const hash = crypto.createHash("sha1").update(normalized).digest("hex");
-    return `ans:${departmentId ?? "none"}:${version}:${hash}`;
-  } catch {
-    return null;
-  }
+  const version = await getDocsVersion();
+  if (version === null) return null;
+  const normalized = question.toLowerCase().replace(/\s+/g, " ").trim();
+  const hash = crypto.createHash("sha1").update(normalized).digest("hex");
+  return `ans:${departmentId ?? "none"}:${version}:${hash}`;
 }
 
 export async function answerQuestion(user: AuthUser, question: string, chatId?: string) {

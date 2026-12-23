@@ -41,6 +41,13 @@ describe("chat", () => {
     expect(titles).toEqual(["CSBS Rules", "College Notice"]);
   });
 
+  it("returns no sources when the model does not cite any chunk", async () => {
+    vi.mocked(generateAnswer).mockResolvedValueOnce("Minimum attendance is 75 percent.");
+    const res = await ask(token, "How much attendance do I need?");
+    expect(res.status).toBe(200);
+    expect(res.body.sources).toEqual([]);
+  });
+
   it("says it could not find an answer when nothing is relevant", async () => {
     const res = await ask(token, "Something unrelated to the documents");
     expect(res.status).toBe(200);

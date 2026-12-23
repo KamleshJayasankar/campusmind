@@ -31,7 +31,7 @@ function SourceList({ sources }: { sources: Source[] }) {
 }
 
 export default function ChatPage() {
-  const user = useUser();
+  const { user, error: authError, retry: retryAuth } = useUser();
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -39,6 +39,8 @@ export default function ChatPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const tempIdRef = useRef(0);
+  const viewVersionRef = useRef(0);
 
   const loadChats = useCallback(async () => {
     const res = await api<{ chats: ChatSummary[] }>("/chat");
@@ -63,41 +65,59 @@ export default function ChatPage() {
   }, [messages, loading]);
 
   async function openChat(id: string) {
+    const version = ++viewVersionRef.current;
     setError("");
+    setLoading(false);
     try {
       const res = await api<{ messages: Message[] }>(`/chat/${id}`);
+      if (version !== viewVersionRef.current) return;
       setActiveId(id);
       setMessages(res.messages);
     } catch {
+      if (version !== viewVersionRef.current) return;
       setError("Could not open that chat");
     }
   }
 
   function newChat() {
+    viewVersionRef.current += 1;
     setActiveId(null);
     setMessages([]);
+    setLoading(false);
     setError("");
   }
 
   async function ask(text: string) {
     const question = text.trim();
     if (!question || loading) return;
+    if (question.length < 3) {
+      setError("Please enter at least 3 characters.");
+      return;
+    }
+    const version = ++viewVersionRef.current;
+    const chatId = activeId ?? undefined;
+    tempIdRef.current += 1;
+    const tempId = `tmp-${tempIdRef.current}`;
     setInput("");
     setError("");
-    setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: "user", content: question, sources: [] }]);
+    setMessages((m) => [...m, { id: tempId, role: "user", content: question, sources: [] }]);
     setLoading(true);
     try {
       const res = await api<{ chatId: string; messageId: string; answer: string; sources: Source[] }>("/chat", {
         method: "POST",
-        body: JSON.stringify({ question, chatId: activeId ?? undefined }),
+        body: JSON.stringify({ question, chatId }),
       });
+      loadChats().catch(() => {});
+      if (version !== viewVersionRef.current) return;
       setActiveId(res.chatId);
       setMessages((m) => [...m, { id: res.messageId, role: "assistant", content: res.answer, sources: res.sources }]);
-      loadChats().catch(() => {});
     } catch (err) {
+      if (version !== viewVersionRef.current) return;
+      setMessages((m) => m.filter((msg) => msg.id !== tempId));
+      setInput((prev) => prev || question);
       setError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
     } finally {
-      setLoading(false);
+      if (version === viewVersionRef.current) setLoading(false);
     }
   }
 
@@ -107,7 +127,23 @@ export default function ChatPage() {
   }
 
   if (!user) {
-    return <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">Loading...</div>;
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-slate-50 p-4 text-center text-slate-500">
+        {authError ? (
+          <>
+            <p className="max-w-sm rounded-md bg-red-50 px-4 py-3 text-sm text-red-700">{authError}</p>
+            <button
+              onClick={retryAuth}
+              className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+            >
+              Try again
+            </button>
+          </>
+        ) : (
+          "Loading..."
+        )}
+      </div>
+    );
   }
 
   return (

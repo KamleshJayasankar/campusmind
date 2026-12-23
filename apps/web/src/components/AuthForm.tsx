@@ -24,7 +24,11 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
         setDepartments(res.departments);
         setDepartmentSlug(res.departments[0]?.slug ?? "");
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setError("Could not load departments. The server may be waking up, so refresh and try again in a minute.");
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -76,6 +80,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
             className={field}
             type="password"
             placeholder={isLogin ? "Password" : "Password (min 8 characters)"}
+            minLength={isLogin ? undefined : 8}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required

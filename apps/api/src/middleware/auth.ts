@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
+import { pool } from "../db";
 
 export type Role = "student" | "faculty" | "admin";
 
@@ -17,18 +18,38 @@ declare global {
   }
 }
 
-export function requireAuth(req: Request, res: Response, next: NextFunction) {
+export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header?.startsWith("Bearer ")) {
     return res.status(401).json({ error: "Missing token" });
   }
+  let userId: string;
   try {
-    const payload = jwt.verify(header.slice(7), process.env.JWT_SECRET!) as AuthUser;
-    req.user = { id: payload.id, role: payload.role, departmentId: payload.departmentId };
-    next();
+    const payload = jwt.verify(header.slice(7), process.env.JWT_SECRET!, {
+      algorithms: ["HS256"],
+    });
+    if (typeof payload !== "object" || payload === null || typeof payload.id !== "string") {
+      return res.status(401).json({ error: "Invalid or expired token" });
+    }
+    userId = payload.id;
   } catch {
     return res.status(401).json({ error: "Invalid or expired token" });
   }
+
+  const result = await pool.query(
+    "SELECT id, role, department_id FROM users WHERE id = $1",
+    [userId]
+  );
+  if (result.rowCount === 0) {
+    return res.status(401).json({ error: "Invalid or expired token" });
+  }
+  const user = result.rows[0];
+  req.user = {
+    id: user.id as string,
+    role: user.role as Role,
+    departmentId: (user.department_id as string | null) ?? null,
+  };
+  next();
 }
 
 export function requireRole(...roles: Role[]) {

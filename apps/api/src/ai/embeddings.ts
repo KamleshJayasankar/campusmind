@@ -31,6 +31,7 @@ class GeminiEmbeddings implements EmbeddingProvider {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": this.apiKey },
         body,
+        signal: AbortSignal.timeout(30_000),
       });
       if (res.ok) {
         const json = (await res.json()) as { embeddings: { values: number[] }[] };

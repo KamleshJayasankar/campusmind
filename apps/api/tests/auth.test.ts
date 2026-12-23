@@ -1,7 +1,8 @@
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { app } from "../src/app";
-import { createDepartment, ensureTimeLeftInMinute, resetState } from "./helpers";
+import { pool } from "../src/db";
+import { createDepartment, createUser, ensureTimeLeftInMinute, resetState } from "./helpers";
 
 const newUser = {
   name: "Asha Kumar",
@@ -36,9 +37,11 @@ describe("auth", () => {
     expect(res.status).toBe(409);
   });
 
-  it("rejects short passwords and unknown departments", async () => {
+  it("rejects short passwords, whitespace-only names, and unknown departments", async () => {
     const short = await request(app).post("/auth/register").send({ ...newUser, password: "short" });
     expect(short.status).toBe(400);
+    const blankName = await request(app).post("/auth/register").send({ ...newUser, name: "   " });
+    expect(blankName.status).toBe(400);
     const unknown = await request(app).post("/auth/register").send({ ...newUser, departmentSlug: "nope" });
     expect(unknown.status).toBe(400);
   });
@@ -60,6 +63,21 @@ describe("auth", () => {
 
     expect((await request(app).get("/auth/me")).status).toBe(401);
     expect((await request(app).get("/auth/me").set("Authorization", "Bearer not-a-token")).status).toBe(401);
+  });
+
+  it("uses the user's current role from the database and rejects deleted users", async () => {
+    const faculty = await createUser({ email: "f@example.com", departmentSlug: "csbs", role: "faculty" });
+    await pool.query("UPDATE users SET role = 'student' WHERE id = $1", [faculty.id]);
+
+    const upload = await request(app)
+      .post("/documents")
+      .set("Authorization", `Bearer ${faculty.token}`)
+      .attach("file", Buffer.from("%PDF-1.4"), { filename: "a.pdf", contentType: "application/pdf" });
+    expect(upload.status).toBe(403);
+
+    await pool.query("DELETE FROM users WHERE id = $1", [faculty.id]);
+    const me = await request(app).get("/auth/me").set("Authorization", `Bearer ${faculty.token}`);
+    expect(me.status).toBe(401);
   });
 
   it("rate limits repeated login attempts", async () => {

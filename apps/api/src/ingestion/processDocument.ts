@@ -1,20 +1,27 @@
 import fs from "fs";
-import path from "path";
 import { PDFParse } from "pdf-parse";
 import { pool } from "../db";
 import { getEmbeddingProvider } from "../ai/embeddings";
 import { chunkPages } from "./chunker";
 import { ocrPdf } from "./ocr";
 import { bumpDocsVersion } from "../cache";
+import { resolveStoragePath } from "../storage";
 
 export async function processDocument(documentId: string) {
-  const found = await pool.query("SELECT storage_path FROM documents WHERE id = $1", [documentId]);
-  if (found.rowCount === 0) throw new Error("Document not found");
-
-  await pool.query("UPDATE documents SET status = 'processing', error_message = NULL WHERE id = $1", [documentId]);
+  const started = await pool.query(
+    `UPDATE documents
+     SET status = 'processing', error_message = NULL
+     WHERE id = $1
+     RETURNING storage_path`,
+    [documentId]
+  );
+  if (started.rowCount === 0) {
+    console.warn(`Document ${documentId} no longer exists, skipping ingestion`);
+    return;
+  }
 
   try {
-    const buffer = await fs.promises.readFile(path.join(process.cwd(), found.rows[0].storage_path));
+    const buffer = await fs.promises.readFile(resolveStoragePath(started.rows[0].storage_path));
     const parser = new PDFParse({ data: new Uint8Array(buffer) });
     let pages: { num: number; text: string }[];
     try {

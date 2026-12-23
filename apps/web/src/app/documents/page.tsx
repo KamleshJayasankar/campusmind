@@ -18,7 +18,7 @@ const formatSize = (bytes: number) =>
   bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 export default function DocumentsPage() {
-  const user = useUser();
+  const { user, error: authError, retry: retryAuth } = useUser();
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [title, setTitle] = useState("");
   const [visibility, setVisibility] = useState("department");
@@ -32,6 +32,7 @@ export default function DocumentsPage() {
   const [editTitle, setEditTitle] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const pickIdRef = useRef(0);
 
   const load = useCallback(async () => {
     const res = await api<{ documents: DocumentItem[] }>("/documents");
@@ -58,16 +59,38 @@ export default function DocumentsPage() {
     return () => clearInterval(timer);
   }, [pending, load]);
 
-  function pickFile(picked: File | undefined) {
+  async function pickFile(picked: File | undefined) {
+    const pickId = ++pickIdRef.current;
     setError("");
     setMessage("");
     if (!picked) return;
-    if (picked.type !== "application/pdf") {
+    const resetInput = () => {
+      setFile(null);
+      if (fileInput.current) fileInput.current.value = "";
+    };
+    const looksLikePdf = picked.type === "application/pdf" || picked.name.toLowerCase().endsWith(".pdf");
+    if (!looksLikePdf) {
+      resetInput();
       setError("Please choose a PDF file.");
       return;
     }
     if (picked.size > MAX_BYTES) {
+      resetInput();
       setError("That file is larger than 20 MB.");
+      return;
+    }
+    const bytes = picked.size >= 5 ? new Uint8Array(await picked.slice(0, 5).arrayBuffer()) : null;
+    if (pickId !== pickIdRef.current) return;
+    const isPdfHeader =
+      bytes !== null &&
+      bytes[0] === 0x25 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x44 &&
+      bytes[3] === 0x46 &&
+      bytes[4] === 0x2d;
+    if (!isPdfHeader) {
+      resetInput();
+      setError("That file does not appear to be a valid PDF.");
       return;
     }
     setFile(picked);
@@ -144,7 +167,23 @@ export default function DocumentsPage() {
   }
 
   if (!user) {
-    return <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">Loading...</div>;
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-slate-50 p-4 text-center text-slate-500">
+        {authError ? (
+          <>
+            <p className="max-w-sm rounded-md bg-red-50 px-4 py-3 text-sm text-red-700">{authError}</p>
+            <button
+              onClick={retryAuth}
+              className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+            >
+              Try again
+            </button>
+          </>
+        ) : (
+          "Loading..."
+        )}
+      </div>
+    );
   }
 
   const canUpload = user.role === "faculty" || user.role === "admin";
@@ -169,6 +208,7 @@ export default function DocumentsPage() {
                   id="doc-title"
                   className={input}
                   placeholder="For example: Academic Regulations 2024"
+                  maxLength={200}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                 />
@@ -297,8 +337,12 @@ export default function DocumentsPage() {
                         </button>
                         <button
                           onClick={() => remove(d)}
-                          disabled={busyId === d.id || d.status === "processing"}
-                          title={d.status === "processing" ? "Wait until processing finishes" : undefined}
+                          disabled={busyId === d.id || d.status === "uploaded" || d.status === "processing"}
+                          title={
+                            d.status === "uploaded" || d.status === "processing"
+                              ? "Wait until processing finishes"
+                              : undefined
+                          }
                           className="text-xs font-medium text-red-600 hover:text-red-800 disabled:opacity-40"
                         >
                           Delete

@@ -95,11 +95,15 @@ describe("managing documents", () => {
     const chunks = await pool.query("SELECT 1 FROM chunks WHERE document_id = $1", [withFile]);
     expect(docs.rowCount).toBe(0);
     expect(chunks.rowCount).toBe(0);
-    await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fs.existsSync(stored)).toBe(false);
   });
 
-  it("will not delete a document that is still being processed", async () => {
+  it("will not delete a document that is queued or still being processed", async () => {
+    const queued = await addDocument({ departmentId: csbsId, title: "Queued", uploadedBy: owner.id, status: "uploaded" });
+    const queuedRes = await request(app).delete(`/documents/${queued}`).set(as(owner.token));
+    expect(queuedRes.status).toBe(409);
+    expect((await pool.query("SELECT 1 FROM documents WHERE id = $1", [queued])).rowCount).toBe(1);
+
     const busy = await addDocument({ departmentId: csbsId, title: "Busy", uploadedBy: owner.id, status: "processing" });
     const res = await request(app).delete(`/documents/${busy}`).set(as(owner.token));
     expect(res.status).toBe(409);

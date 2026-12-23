@@ -7,24 +7,38 @@ import { z } from "zod";
 import { pool } from "../../db";
 import { bumpDocsVersion } from "../../cache";
 import { AuthUser, requireAuth, requireRole } from "../../middleware/auth";
+import { rateLimit } from "../../middleware/rateLimit";
 import { enqueueIngestion } from "../../queue/ingestion.queue";
+import { resolveStoragePath, UPLOAD_DIR } from "../../storage";
 
 export const documentsRouter = Router();
 
-const uploadDir = path.join(process.cwd(), "uploads");
-fs.mkdirSync(uploadDir, { recursive: true });
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const upload = multer({
   storage: multer.diskStorage({
-    destination: uploadDir,
+    destination: UPLOAD_DIR,
     filename: (_req, _file, cb) => cb(null, `${crypto.randomUUID()}.pdf`),
   }),
   limits: { fileSize: 20 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => cb(null, file.mimetype === "application/pdf"),
+  fileFilter: (_req, file, cb) =>
+    cb(null, file.mimetype === "application/pdf" || file.originalname.toLowerCase().endsWith(".pdf")),
 });
+
+async function isPdfFile(filePath: string): Promise<boolean> {
+  const handle = await fs.promises.open(filePath, "r");
+  try {
+    const header = Buffer.alloc(5);
+    const { bytesRead } = await handle.read(header, 0, 5, 0);
+    return bytesRead === 5 && header.toString("ascii") === "%PDF-";
+  } finally {
+    await handle.close();
+  }
+}
 
 const idSchema = z.string().uuid();
 const renameSchema = z.object({ title: z.string().trim().min(1).max(200) });
+const uploadSchema = z.object({ title: z.string().trim().max(200).optional() });
 
 // Admins can manage every document; faculty only the ones they uploaded.
 // Anything else is reported as "not found" so other people's documents are not revealed.
@@ -43,6 +57,7 @@ documentsRouter.post(
   "/",
   requireAuth,
   requireRole("faculty", "admin"),
+  rateLimit({ name: "doc-upload", limit: 20, windowSeconds: 60 }),
   (req, res, next) => {
     upload.single("file")(req, res, (err) => {
       if (err) return res.status(400).json({ error: err.message });
@@ -53,29 +68,50 @@ documentsRouter.post(
     if (!req.file) {
       return res.status(400).json({ error: "A PDF file (max 20 MB) is required" });
     }
+    let validPdf = false;
+    try {
+      validPdf = await isPdfFile(req.file.path);
+    } catch {
+      validPdf = false;
+    }
+    if (!validPdf) {
+      await fs.promises.rm(req.file.path, { force: true }).catch(() => {});
+      return res.status(400).json({ error: "Only valid PDF files are allowed" });
+    }
     if (!req.user!.departmentId) {
-      fs.unlink(req.file.path, () => {});
+      await fs.promises.rm(req.file.path, { force: true }).catch(() => {});
       return res.status(400).json({ error: "Your account has no department" });
     }
 
+    const parsedTitle = uploadSchema.safeParse({ title: req.body?.title });
+    if (!parsedTitle.success) {
+      await fs.promises.rm(req.file.path, { force: true }).catch(() => {});
+      return res.status(400).json({ error: parsedTitle.error.flatten().fieldErrors });
+    }
     const title =
-      String(req.body?.title ?? "").trim() || req.file.originalname.replace(/\.pdf$/i, "");
+      parsedTitle.data.title || req.file.originalname.replace(/\.pdf$/i, "").slice(0, 200);
     const visibility = req.body?.visibility === "college" ? "college" : "department";
 
-    const result = await pool.query(
-      `INSERT INTO documents (department_id, uploaded_by, title, filename, storage_path, visibility)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, title, filename, visibility, status, created_at`,
-      [
-        req.user!.departmentId,
-        req.user!.id,
-        title,
-        req.file.originalname,
-        path.join("uploads", req.file.filename),
-        visibility,
-      ]
-    );
-    const document = result.rows[0];
+    let document;
+    try {
+      const result = await pool.query(
+        `INSERT INTO documents (department_id, uploaded_by, title, filename, storage_path, visibility)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, title, filename, visibility, status, created_at`,
+        [
+          req.user!.departmentId,
+          req.user!.id,
+          title,
+          req.file.originalname,
+          path.join("uploads", req.file.filename),
+          visibility,
+        ]
+      );
+      document = result.rows[0];
+    } catch (err) {
+      await fs.promises.rm(req.file.path, { force: true }).catch(() => {});
+      throw err;
+    }
 
     try {
       await enqueueIngestion(document.id);
@@ -106,7 +142,12 @@ documentsRouter.get("/", requireAuth, async (req, res) => {
   return res.json({ documents: result.rows });
 });
 
-documentsRouter.patch("/:id", requireAuth, requireRole("faculty", "admin"), async (req, res) => {
+documentsRouter.patch(
+  "/:id",
+  requireAuth,
+  requireRole("faculty", "admin"),
+  rateLimit({ name: "doc-manage", limit: 30, windowSeconds: 60 }),
+  async (req, res) => {
   const id = idSchema.safeParse(req.params.id);
   if (!id.success) {
     return res.status(400).json({ error: "Invalid document id" });
@@ -123,25 +164,44 @@ documentsRouter.patch("/:id", requireAuth, requireRole("faculty", "admin"), asyn
      RETURNING id, title, filename, visibility, status, error_message, page_count, created_at`,
     [doc.id, parsed.data.title]
   );
+  if (result.rowCount === 0) return res.status(404).json({ error: "Document not found" });
   // Cached answers contain the old title in their sources, so retire them.
   await bumpDocsVersion();
   return res.json({ document: { ...result.rows[0], can_manage: true } });
 });
 
-documentsRouter.delete("/:id", requireAuth, requireRole("faculty", "admin"), async (req, res) => {
+documentsRouter.delete(
+  "/:id",
+  requireAuth,
+  requireRole("faculty", "admin"),
+  rateLimit({ name: "doc-manage", limit: 30, windowSeconds: 60 }),
+  async (req, res) => {
   const id = idSchema.safeParse(req.params.id);
   if (!id.success) {
     return res.status(400).json({ error: "Invalid document id" });
   }
   const doc = await findManageableDocument(id.data, req.user!);
   if (!doc) return res.status(404).json({ error: "Document not found" });
-  if (doc.status === "processing") {
+  if (doc.status === "uploaded" || doc.status === "processing") {
     return res.status(409).json({ error: "This document is still being processed. Try again in a minute." });
   }
 
   // Its chunks are removed automatically (ON DELETE CASCADE).
-  await pool.query("DELETE FROM documents WHERE id = $1", [doc.id]);
-  fs.rm(path.join(process.cwd(), doc.storage_path), { force: true }, () => {});
+  // Re-check status atomically so a worker starting ingestion cannot race with DELETE.
+  const deleted = await pool.query(
+    "DELETE FROM documents WHERE id = $1 AND status NOT IN ('uploaded', 'processing') RETURNING storage_path",
+    [doc.id]
+  );
+  if (deleted.rowCount === 0) {
+    const current = await pool.query("SELECT status FROM documents WHERE id = $1", [doc.id]);
+    if (current.rowCount === 0) return res.status(404).json({ error: "Document not found" });
+    return res.status(409).json({ error: "This document is still being processed. Try again in a minute." });
+  }
+  try {
+    await fs.promises.rm(resolveStoragePath(deleted.rows[0].storage_path), { force: true });
+  } catch (err) {
+    console.error("Failed to remove document file:", err);
+  }
   await bumpDocsVersion();
   return res.status(204).send();
 });

@@ -49,6 +49,7 @@ export async function ocrPdf(buffer: Buffer): Promise<PageText[]> {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body,
+      signal: AbortSignal.timeout(120_000),
     });
     if (res.ok) {
       const json = (await res.json()) as {
