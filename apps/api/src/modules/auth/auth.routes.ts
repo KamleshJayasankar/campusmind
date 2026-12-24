@@ -22,10 +22,11 @@ const loginSchema = z.object({
 });
 
 function signToken(user: { id: string; role: string; department_id: string | null }) {
+  const expiresIn = (process.env.JWT_EXPIRES_IN?.trim() || "1h") as jwt.SignOptions["expiresIn"];
   return jwt.sign(
     { id: user.id, role: user.role, departmentId: user.department_id },
     process.env.JWT_SECRET!,
-    { expiresIn: "7d" }
+    { expiresIn }
   );
 }
 

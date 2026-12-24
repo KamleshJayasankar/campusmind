@@ -1,9 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { api, ApiError, Department, setToken } from "@/lib/api";
+
+const noopSubscribe = () => () => {};
+const getInactiveFlag = () =>
+  new URLSearchParams(window.location.search).get("reason") === "inactive";
 
 export default function AuthForm({ mode }: { mode: "login" | "register" }) {
   const router = useRouter();
@@ -16,8 +20,14 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [departmentsAttempt, setDepartmentsAttempt] = useState(0);
   const [departmentsError, setDepartmentsError] = useState("");
   const [error, setError] = useState("");
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
+  const isInactiveRedirect = useSyncExternalStore(noopSubscribe, getInactiveFlag, () => false);
+  const notice =
+    mode === "login" && isInactiveRedirect && !noticeDismissed
+      ? "You were logged out after 15 minutes of inactivity. Please log in again."
+      : "";
 
   useEffect(() => {
     if (mode !== "register") return;
@@ -61,6 +71,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
       return;
     }
     setError("");
+    setNoticeDismissed(true);
     setLoading(true);
     try {
       const body =
@@ -81,6 +92,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
   async function tryDemo() {
     if (loading || demoLoading) return;
     setError("");
+    setNoticeDismissed(true);
     setDemoLoading(true);
     try {
       const res = await api<{ token: string }>("/auth/demo", { method: "POST" });
@@ -165,6 +177,9 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
             </div>
           )}
 
+          {notice && (
+            <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">{notice}</p>
+          )}
           {error && <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
 
           <button

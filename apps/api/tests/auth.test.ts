@@ -1,4 +1,5 @@
 import request from "supertest";
+import jwt from "jsonwebtoken";
 import { beforeEach, describe, expect, it } from "vitest";
 import { app } from "../src/app";
 import { pool } from "../src/db";
@@ -122,6 +123,15 @@ describe("auth", () => {
     await pool.query("TRUNCATE users, departments CASCADE");
     const res = await request(app).post("/auth/demo");
     expect(res.status).toBe(503);
+  });
+
+  it("issues JWTs with a 1-hour expiry by default", async () => {
+    const res = await request(app).post("/auth/register").send(newUser);
+    expect(res.status).toBe(201);
+    const decoded = jwt.decode(res.body.token) as { iat?: number; exp?: number } | null;
+    expect(decoded?.iat).toEqual(expect.any(Number));
+    expect(decoded?.exp).toEqual(expect.any(Number));
+    expect(decoded!.exp! - decoded!.iat!).toBe(3600);
   });
 
   it("rate limits repeated login attempts", async () => {

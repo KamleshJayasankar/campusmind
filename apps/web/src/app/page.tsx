@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, ApiError, setToken } from "@/lib/api";
+import { api, ApiError, clearToken, isSessionIdleExpired, setToken } from "@/lib/api";
 import { useLoggedIn } from "@/lib/useLoggedIn";
 
 const STEPS = [
@@ -45,6 +45,13 @@ export default function Home() {
   const router = useRouter();
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoError, setDemoError] = useState("");
+
+  useEffect(() => {
+    if (isSessionIdleExpired()) {
+      clearToken();
+      window.dispatchEvent(new StorageEvent("storage", { key: "token", newValue: null }));
+    }
+  }, []);
 
   async function tryDemo() {
     if (demoLoading) return;
