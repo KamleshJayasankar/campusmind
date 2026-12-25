@@ -22,9 +22,26 @@ vi.mock("../src/ai/embeddings", () => {
   };
 });
 
-vi.mock("../src/ai/generation", () => ({
-  generateAnswer: vi.fn(async () => "Minimum attendance is 75 percent [1]."),
-}));
+vi.mock("../src/ai/generation", () => {
+  const generateAnswer = vi.fn(
+    async (_question: string, _context: unknown[], _history?: unknown[]) =>
+      "Minimum attendance is 75 percent [1]."
+  );
+  return {
+    generateAnswer,
+    getGenerationProvider: () => ({
+      model: "test-gen-model",
+      generateAnswer,
+      async *streamAnswer(question: string, context: unknown[], history?: unknown[]) {
+        const full = await generateAnswer(question, context, history);
+        const midpoint = Math.ceil(full.length / 2);
+        yield full.slice(0, midpoint);
+        yield full.slice(midpoint);
+      },
+      rewriteQuery: vi.fn(async (question: string) => question),
+    }),
+  };
+});
 
 afterAll(async () => {
   await pool.end();

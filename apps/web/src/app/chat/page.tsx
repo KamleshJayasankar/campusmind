@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, ChatSummary, Message, Source } from "@/lib/api";
+import { api, ApiError, ChatSummary, Message, Source, streamChat } from "@/lib/api";
 import { useUser } from "@/lib/useUser";
 import Nav from "@/components/Nav";
 
@@ -39,12 +39,15 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [statusLabel, setStatusLabel] = useState("Searching documents...");
   const [chatLoading, setChatLoading] = useState(false);
+  const [feedbackPendingId, setFeedbackPendingId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [error, setError] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const tempIdRef = useRef(0);
   const viewVersionRef = useRef(0);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   const loadChats = useCallback(async () => {
     const res = await api<{ chats: ChatSummary[] }>("/chat");
@@ -85,7 +88,15 @@ export default function ChatPage() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
 
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+    };
+  }, []);
+
   async function openChat(id: string) {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
     const version = ++viewVersionRef.current;
     setMobileMenuOpen(false);
     setError("");
@@ -106,6 +117,8 @@ export default function ChatPage() {
   }
 
   function newChat() {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
     viewVersionRef.current += 1;
     setMobileMenuOpen(false);
     setActiveId(null);
@@ -126,26 +139,71 @@ export default function ChatPage() {
     const chatId = activeId ?? undefined;
     tempIdRef.current += 1;
     const tempId = `tmp-${tempIdRef.current}`;
+    const tempAssistantId = `tmp-ans-${tempIdRef.current}`;
+    const controller = new AbortController();
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = controller;
+
     setInput("");
     setError("");
+    setStatusLabel("Searching documents...");
     setMessages((m) => [...m, { id: tempId, role: "user", content: question, sources: [] }]);
     setLoading(true);
+    let hasAssistantBubble = false;
     try {
-      const res = await api<{ chatId: string; messageId: string; answer: string; sources: Source[] }>("/chat", {
-        method: "POST",
-        body: JSON.stringify({ question, chatId }),
-      });
-      loadChats().catch(() => {});
-      if (version !== viewVersionRef.current) return;
-      setActiveId(res.chatId);
-      setMessages((m) => [...m, { id: res.messageId, role: "assistant", content: res.answer, sources: res.sources }]);
+      await streamChat(
+        { question, chatId },
+        {
+          onStatus(stage) {
+            if (version !== viewVersionRef.current) return;
+            setStatusLabel(stage === "generating" ? "Writing answer..." : "Searching documents...");
+          },
+          onToken(delta) {
+            if (version !== viewVersionRef.current) return;
+            if (!hasAssistantBubble) {
+              hasAssistantBubble = true;
+              setMessages((m) => [
+                ...m,
+                { id: tempAssistantId, role: "assistant", content: delta, sources: [], feedback: null },
+              ]);
+            } else {
+              setMessages((m) =>
+                m.map((msg) =>
+                  msg.id === tempAssistantId ? { ...msg, content: msg.content + delta } : msg
+                )
+              );
+            }
+          },
+          onDone(res) {
+            loadChats().catch(() => {});
+            if (version !== viewVersionRef.current) return;
+            setActiveId(res.chatId);
+            setMessages((m) => {
+              const finalMsg: Message = {
+                id: res.messageId,
+                role: "assistant",
+                content: res.answer,
+                sources: res.sources,
+                feedback: null,
+              };
+              if (hasAssistantBubble) {
+                return m.map((msg) => (msg.id === tempAssistantId ? finalMsg : msg));
+              }
+              return [...m, finalMsg];
+            });
+          },
+        },
+        controller.signal
+      );
     } catch (err) {
       if (version !== viewVersionRef.current) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
       if (err instanceof ApiError && err.status === 401) return;
-      setMessages((m) => m.filter((msg) => msg.id !== tempId));
+      setMessages((m) => m.filter((msg) => msg.id !== tempId && msg.id !== tempAssistantId));
       setInput((prev) => prev || question);
       setError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
     } finally {
+      if (streamAbortRef.current === controller) streamAbortRef.current = null;
       if (version === viewVersionRef.current) setLoading(false);
     }
   }
@@ -153,6 +211,30 @@ export default function ChatPage() {
   function onSubmit(e: FormEvent) {
     e.preventDefault();
     ask(input);
+  }
+
+  async function submitFeedback(messageId: string, value: 1 | -1) {
+    if (!activeId || feedbackPendingId === messageId) return;
+    const chatId = activeId;
+    const version = viewVersionRef.current;
+    const current = messages.find((m) => m.id === messageId)?.feedback ?? null;
+    const next: 1 | -1 | null = current === value ? null : value;
+    setFeedbackPendingId(messageId);
+    setError("");
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, feedback: next } : m)));
+    try {
+      await api(`/chat/${chatId}/messages/${messageId}/feedback`, {
+        method: "PATCH",
+        body: JSON.stringify({ feedback: next }),
+      });
+    } catch (err) {
+      if (version !== viewVersionRef.current) return;
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, feedback: current } : m)));
+      if (err instanceof ApiError && err.status === 401) return;
+      setError("Could not save feedback. Please try again.");
+    } finally {
+      setFeedbackPendingId(null);
+    }
   }
 
   if (!user) {
@@ -302,15 +384,48 @@ export default function ChatPage() {
                         <div className="max-w-[85%] rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 shadow-sm">
                           <p className="whitespace-pre-wrap">{m.content}</p>
                           <SourceList sources={m.sources} />
+                          {!m.id.startsWith("tmp-") && (
+                            <div className="mt-2 flex items-center gap-1.5 border-t border-slate-100 pt-2">
+                              <span className="mr-1 text-xs text-slate-400">Was this helpful?</span>
+                              <button
+                                type="button"
+                                aria-label="Mark answer helpful"
+                                aria-pressed={m.feedback === 1}
+                                disabled={feedbackPendingId === m.id}
+                                onClick={() => submitFeedback(m.id, 1)}
+                                className={`rounded-md border px-2 py-0.5 text-xs font-medium transition disabled:opacity-50 ${
+                                  m.feedback === 1
+                                    ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                                    : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+                                }`}
+                              >
+                                Helpful
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Mark answer not helpful"
+                                aria-pressed={m.feedback === -1}
+                                disabled={feedbackPendingId === m.id}
+                                onClick={() => submitFeedback(m.id, -1)}
+                                className={`rounded-md border px-2 py-0.5 text-xs font-medium transition disabled:opacity-50 ${
+                                  m.feedback === -1
+                                    ? "border-red-300 bg-red-50 text-red-700"
+                                    : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+                                }`}
+                              >
+                                Not helpful
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )
                   )}
 
-                  {loading && (
+                  {loading && !messages.some((m) => m.id.startsWith("tmp-ans-")) && (
                     <div className="flex justify-start">
                       <div className="rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 text-slate-500">
-                        Searching documents...
+                        {statusLabel}
                       </div>
                     </div>
                   )}

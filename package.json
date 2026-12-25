@@ -4,11 +4,14 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "npm test --workspace api",
+    "typecheck": "npm run typecheck --workspace api",
+    "lint": "npm run lint --workspace web",
+    "build": "npm run build --workspace web"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "author": "Kamlesh Jayasankar",
+  "license": "MIT",
   "workspaces": [
     "apps/*"
   ]

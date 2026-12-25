@@ -29,7 +29,11 @@ Try asking: *How many books can a student borrow at a time?*, *What is the late 
 - **Private chat history** for each user.
 - **Document management.** Faculty and admins can upload, rename and delete their documents in the app. Admins can manage any document.
 - **Landing page** that explains the project, with free sign-up.
-- **Engineering practice.** 48 automated tests, GitHub Actions CI and a scored evaluation set.
+- **Streaming & multi-turn chat.** Answers stream progressively over SSE (`POST /chat/stream`), and follow-up questions use recent conversation history with query rewriting before retrieval.
+- **Admin analytics.** Admins can inspect total users, documents by department, refusal rate, feedback counts, recent unanswered questions, and negative-rated answers at `/analytics`.
+- **Answer feedback.** Students can mark assistant answers as Helpful or Not helpful (toggling saves or clears the rating on the message).
+- **Provider abstractions & prompt guards.** Embeddings, answer generation, OCR, and storage sit behind clean interfaces, and retrieved excerpts are wrapped in neutralized `<document_excerpt>` delimiters.
+- **Engineering practice.** 77 automated tests, GitHub Actions CI and a scored evaluation set.
 
 ## How it works
 
@@ -91,7 +95,7 @@ Rerun it with `npm run eval --workspace api -- --dept csbs`.
 
 ## Testing and CI
 
-- 48 tests: chunking, authentication, document upload and access, chat (access control, caching, refusals, history, rate limiting), OCR and proxy handling.
+- 77 tests: chunking, authentication, document upload and access, chat (access control, caching, refusals, history, multi-turn context, SSE streaming, rate limiting, message feedback), admin analytics, generation prompt guards/streaming/rewriting, OCR and proxy handling.
 - Tests call the real HTTP API against a separate `campusmind_test` database. Gemini, the queue and embeddings are replaced with fakes, so tests are fast, free and repeatable. The test helpers refuse to run on a database whose name does not contain `_test`.
 - GitHub Actions starts Postgres (pgvector) and Redis, then runs the typecheck and tests for the API and the lint and build for the web app on every push.
 
@@ -177,12 +181,10 @@ Free-tier trade-offs: the API sleeps after 15 minutes idle; Render's disk is wip
 
 ## Limitations and roadmap
 
-- Answers are not streamed, and each question is answered on its own without earlier chat messages.
-- No admin analytics or feedback buttons yet (the database already has a feedback column).
+- Real-student evaluation questions are still needed to benchmark performance beyond author-written questions.
 - Tables inside PDFs extract poorly, OCR can misread, and very long scanned PDFs may be cut off.
-- The login token is stored in `localStorage`. httpOnly cookies would be safer.
-- Only the embedding step sits behind an interface. Answer generation and OCR call Gemini directly.
-- Prompt-injection protection is partial: the prompt tells the model to ignore instructions inside documents.
+- The login token is stored in `localStorage` so the Vercel frontend can talk to the cross-origin Render API; moving behind a same-origin proxy would allow `httpOnly` cookies.
+- Original PDFs use local disk by default via a `StorageAdapter` interface (plugging in S3/R2 requires bucket credentials in production).
 
 ## Project structure
 
@@ -191,13 +193,17 @@ apps/
   api/
     src/             Express app, auth, documents, chat, ingestion, AI clients, queue, worker
     db/001_init.sql  database schema
-    tests/           48 tests
+    tests/           77 tests
     eval/            evaluation questions and scoring script
     scripts/         reprocess failed documents
   web/               Next.js app (login, chat, documents)
 docker-compose.yml   local Postgres (pgvector) and Redis
 .github/workflows/   CI
 ```
+
+## License
+
+[MIT](LICENSE)
 
 ## Author
 

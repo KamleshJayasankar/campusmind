@@ -117,4 +117,96 @@ describe("chat", () => {
     expect(statuses.slice(0, 10).every((s) => s === 200)).toBe(true);
     expect(statuses[10]).toBe(429);
   }, 20000);
+
+  describe("message feedback", () => {
+    const sendFeedback = (authToken: string, chatId: string, messageId: string, feedback: unknown) =>
+      request(app)
+        .patch(`/chat/${chatId}/messages/${messageId}/feedback`)
+        .set("Authorization", `Bearer ${authToken}`)
+        .send({ feedback });
+
+    it("saves, updates, and clears feedback on an assistant message", async () => {
+      const asked = await ask(token, "How much attendance do I need?");
+      const { chatId, messageId } = asked.body;
+
+      const up = await sendFeedback(token, chatId, messageId, 1);
+      expect(up.status).toBe(200);
+      expect(up.body).toEqual({ messageId, feedback: 1 });
+
+      const down = await sendFeedback(token, chatId, messageId, -1);
+      expect(down.status).toBe(200);
+      expect(down.body).toEqual({ messageId, feedback: -1 });
+
+      const clear = await sendFeedback(token, chatId, messageId, null);
+      expect(clear.status).toBe(200);
+      expect(clear.body).toEqual({ messageId, feedback: null });
+
+      const history = await request(app).get(`/chat/${chatId}`).set("Authorization", `Bearer ${token}`);
+      const assistant = history.body.messages.find((m: { id: string }) => m.id === messageId);
+      expect(assistant.feedback).toBeNull();
+    });
+
+    it("rejects invalid feedback values", async () => {
+      const asked = await ask(token, "How much attendance do I need?");
+      const res = await sendFeedback(token, asked.body.chatId, asked.body.messageId, 2);
+      expect(res.status).toBe(400);
+    });
+
+    it("rejects feedback on invalid UUIDs", async () => {
+      const res = await sendFeedback(token, "not-a-uuid", "also-bad", 1);
+      expect(res.status).toBe(400);
+    });
+
+    it("prevents other users from rating someone else's message", async () => {
+      const asked = await ask(token, "How much attendance do I need?");
+      const other = await createUser({ email: "other@example.com", departmentSlug: "csbs" });
+      const res = await sendFeedback(other.token, asked.body.chatId, asked.body.messageId, -1);
+      expect(res.status).toBe(404);
+    });
+
+    it("rejects feedback on user messages", async () => {
+      const asked = await ask(token, "How much attendance do I need?");
+      const history = await request(app)
+        .get(`/chat/${asked.body.chatId}`)
+        .set("Authorization", `Bearer ${token}`);
+      const userMessage = history.body.messages.find((m: { role: string }) => m.role === "user");
+      const res = await sendFeedback(token, asked.body.chatId, userMessage.id, 1);
+      expect(res.status).toBe(404);
+    });
+
+    it("requires login to submit feedback", async () => {
+      const asked = await ask(token, "How much attendance do I need?");
+      const res = await request(app)
+        .patch(`/chat/${asked.body.chatId}/messages/${asked.body.messageId}/feedback`)
+        .send({ feedback: 1 });
+      expect(res.status).toBe(401);
+    });
+  });
+
+  describe("streaming and multi-turn", () => {
+    it("streams SSE events and persists the assistant answer", async () => {
+      const res = await request(app)
+        .post("/chat/stream")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ question: "How much attendance do I need?" });
+
+      expect(res.status).toBe(200);
+      expect(res.headers["content-type"]).toContain("text/event-stream");
+      expect(res.text).toContain("event: status");
+      expect(res.text).toContain("event: token");
+      expect(res.text).toContain("event: done");
+      expect(res.text).toContain("75 percent");
+    });
+
+    it("passes prior conversation history on follow-up questions", async () => {
+      const first = await ask(token, "How much attendance do I need?");
+      await ask(token, "What about medical cases?", first.body.chatId);
+
+      const secondCallHistory = vi.mocked(generateAnswer).mock.calls[1]![2];
+      expect(secondCallHistory).toEqual([
+        { role: "user", content: "How much attendance do I need?" },
+        { role: "assistant", content: "Minimum attendance is 75 percent [1]." },
+      ]);
+    });
+  });
 });
