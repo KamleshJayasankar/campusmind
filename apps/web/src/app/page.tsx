@@ -186,8 +186,8 @@ export default function Home() {
       <section className="mx-auto max-w-5xl px-4 py-16 text-center">
         <h2 className="text-3xl font-bold">Try it now</h2>
         <p className="mx-auto mt-3 max-w-xl text-slate-600">
-          Create a free account and ask the demo document a question. New accounts are students and can ask questions;
-          uploading documents is for faculty and admins.
+          Click <strong>Try Demo Account</strong> for instant student access, or create a free account to ask the demo
+          document a question. Uploading documents is limited to faculty and admins.
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-3">
           {loggedIn ? (

@@ -6,7 +6,7 @@ An AI assistant that answers student questions from official college documents, 
 
 **Live demo: https://campusmind-rho.vercel.app**
 
-> The API runs on a free hosting plan that sleeps when idle, so the first request after a pause can take about a minute. The demo contains one fictional sample document (library rules). Create an account to try it: new accounts are students and can ask questions. Uploading documents is limited to faculty and admins.
+> The API runs on a free hosting plan that sleeps when idle, so the first request after a pause can take about a minute. The demo contains one fictional sample document (library rules). Click **Try Demo Account** on the landing page for instant student access with no sign-up required—or create a free account to ask questions. Uploading documents is limited to faculty and admins.
 
 Try asking: *How many books can a student borrow at a time?*, *What is the late fee for an overdue book?*, *Is food allowed in the library?* and, for a question the document cannot answer, *What is the hostel fee?*
 
